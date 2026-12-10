@@ -22,7 +22,7 @@ local Workspace    = workspace
 local Camera       = Workspace.CurrentCamera
 
 local SCRIPT_NAME   = "Nova"
-local SCRIPT_VERSION = "1.2.2"
+local SCRIPT_VERSION = "1.2.3"
 
 --//============================================================
 --// Owner lock
@@ -347,7 +347,7 @@ CFG = {
 	ragePart       = "Head",
 	rageSmooth     = 0,
 	rageAutoFire   = true,
-	rageWallCheck  = false,
+	rageWallCheck  = true,
 	ragePrediction = 0,
 	rageFireDelay  = 0.03,
 	rageSpin       = true,
@@ -1879,7 +1879,7 @@ toggleOf(rageGroup, "RageEnabled", "Rage bot", CFG.rageEnabled, function(state)
 		if not Hooks.wanted() then Hooks.uninstall() end
 	end
 end)
-toggleOf(rageGroup, "RageSpin", "Spin bot (yaw spoof)", CFG.rageSpin, function(state)
+toggleOf(rageGroup, "RageSpin", "Spin bot (silent - others see)", CFG.rageSpin, function(state)
 	CFG.rageSpin = state
 	if not state then
 		Hooks.uninstallSpin()
@@ -1907,7 +1907,11 @@ sliderOf(rageGroup, "RagePrediction", "Prediction (seconds)", 0, 0.4, CFG.ragePr
 toggleOf(rageGroup, "RageAutoFire", "Auto fire", CFG.rageAutoFire, function(state) CFG.rageAutoFire = state end)
 sliderOf(rageGroup, "RageFireDelay", "Fire delay (s)", 0.01, 0.5, CFG.rageFireDelay, 0.01, function(value) CFG.rageFireDelay = value end)
 sliderOf(rageGroup, "RageSpinSpeed", "Spin speed (rev/s)", 0.5, 20, CFG.rageSpinSpeed, 0.5, function(value) CFG.rageSpinSpeed = value end)
-toggleOf(rageGroup, "RageWallCheck", "Wall check", CFG.rageWallCheck, function(state) CFG.rageWallCheck = state end)
+toggleOf(rageGroup, "RageWallCheck", "Wall check (only visible targets)", CFG.rageWallCheck, function(state) CFG.rageWallCheck = state end)
+rageGroup:AddLabel({
+	Text = "Spin bot is silent: your own screen stays normal, but other players see you spinning while shots keep tracking the enemy. Wall check keeps it firing only at enemies you can actually see.",
+	DoesWrap = true,
+})
 Util.rageStatusLabel = rageGroup:AddLabel("Entity modules: checking...")
 
 --// Weapon abuse
