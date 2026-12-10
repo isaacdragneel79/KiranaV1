@@ -480,7 +480,7 @@ local function buildFallback()
 		Size = UDim2.new(1, -12, 0, 26),
 		Position = UDim2.new(0, 6, 0, 6),
 		BackgroundColor3 = Color3.fromRGB(33, 33, 41),
-		Text = "UI (RightShift)",
+		Text = "UI (Insert)",
 		TextColor3 = Color3.fromRGB(225, 225, 235),
 		Font = Enum.Font.Gotham,
 		TextSize = 13,
@@ -494,12 +494,22 @@ local function buildFallback()
 
 	UserInputService.InputBegan:Connect(function(input, gp)
 		if gp then return end
-		if input.KeyCode == Enum.KeyCode.RightShift then
+		if UserInputService:GetFocusedTextBox() then return end
+		if input.KeyCode == Enum.KeyCode.Insert or input.KeyCode == Enum.KeyCode.RightShift then
 			window.Visible = not window.Visible
 		end
 	end)
 
 	local Library = { Options = {}, Toggles = {} }
+
+	-- Hide/show from the Insert key as well as the on-screen button.
+	function Library:Toggle(value)
+		if type(value) == "boolean" then
+			window.Visible = value
+		else
+			window.Visible = not window.Visible
+		end
+	end
 
 	function Library:CreateWindow()
 		return {
@@ -884,7 +894,7 @@ if not Library then
 end
 
 pcall(function()
-	Library.ToggleKeybind = Enum.KeyCode.RightShift
+	Library.ToggleKeybind = Enum.KeyCode.Insert
 	Library.ShowToggleFrameInKeybinds = true
 	Library.NotifyOnError = false
 end)
@@ -908,6 +918,7 @@ local Window = Library:CreateWindow({
 	Icon = 95816097006870,
 	NotifySide = "Right",
 	ShowCustomCursor = true,
+	ToggleKeybind = Enum.KeyCode.Insert,
 })
 
 local Tabs = {
@@ -2138,7 +2149,7 @@ miscGroup:AddButton({
 })
 
 miscGroup:AddLabel({
-	Text = "RightShift opens/closes the menu. Settings are not saved between sessions.",
+	Text = "Insert opens/closes the menu. Settings are not saved between sessions.",
 	DoesWrap = true,
 })
 
