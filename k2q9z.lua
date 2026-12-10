@@ -22,7 +22,7 @@ local Workspace    = workspace
 local Camera       = Workspace.CurrentCamera
 
 local SCRIPT_NAME   = "Nova"
-local SCRIPT_VERSION = "1.2.1"
+local SCRIPT_VERSION = "1.2.2"
 
 --//============================================================
 --// Owner lock
@@ -351,6 +351,7 @@ CFG = {
 	ragePrediction = 0,
 	rageFireDelay  = 0.03,
 	rageSpin       = true,
+	rageSpinSpeed  = 6,
 	-- weapon abuse
 	infiniteAmmo   = false,
 	fastFire       = false,
@@ -1450,7 +1451,9 @@ local spinCodec, spinInputsOriginal, spinViewOriginal, spinInputsWrapper, spinVi
 local function spinYaw(tick)
 	local rate = tonumber(Rage.modules.tickRate) or 60
 	if rate <= 0 then rate = 60 end
-	return (tick * (math.pi * 3 / rate)) % (2 * math.pi)
+	local speed = tonumber(CFG.rageSpinSpeed) or 6
+	if speed <= 0 then speed = 6 end
+	return (tick * (2 * math.pi * speed / rate)) % (2 * math.pi)
 end
 
 local function spinStateOk()
@@ -1903,6 +1906,7 @@ sliderOf(rageGroup, "RageSmooth", "Camera smoothing (0 = snap)", 0, 40, CFG.rage
 sliderOf(rageGroup, "RagePrediction", "Prediction (seconds)", 0, 0.4, CFG.ragePrediction, 0.01, function(value) CFG.ragePrediction = value end)
 toggleOf(rageGroup, "RageAutoFire", "Auto fire", CFG.rageAutoFire, function(state) CFG.rageAutoFire = state end)
 sliderOf(rageGroup, "RageFireDelay", "Fire delay (s)", 0.01, 0.5, CFG.rageFireDelay, 0.01, function(value) CFG.rageFireDelay = value end)
+sliderOf(rageGroup, "RageSpinSpeed", "Spin speed (rev/s)", 0.5, 20, CFG.rageSpinSpeed, 0.5, function(value) CFG.rageSpinSpeed = value end)
 toggleOf(rageGroup, "RageWallCheck", "Wall check", CFG.rageWallCheck, function(state) CFG.rageWallCheck = state end)
 Util.rageStatusLabel = rageGroup:AddLabel("Entity modules: checking...")
 
