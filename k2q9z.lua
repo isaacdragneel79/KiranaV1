@@ -338,6 +338,22 @@ CFG = {
 	reloadAt       = 25,
 	noRecoil       = false,
 	noSpread       = false,
+	-- rage bot
+	rageEnabled    = false,
+	rageAlways     = true,
+	rageMode       = "Silent",
+	rageFov        = 360,
+	rageRange      = 1000,
+	ragePart       = "Head",
+	rageSmooth     = 0,
+	rageAutoFire   = true,
+	rageWallCheck  = false,
+	ragePrediction = 0,
+	rageFireDelay  = 0.03,
+	-- weapon abuse
+	infiniteAmmo   = false,
+	fastFire       = false,
+	fireDelay      = 0.04,
 	-- esp
 	espEnabled     = false,
 	espBox         = true,
@@ -388,6 +404,7 @@ CFG = {
 --// UI library (Obsidian) + fallback
 --//============================================================
 local LIBRARY_SOURCES = {
+	"https://raw.githubusercontent.com/isaacdragneel79/KiranaV1/main/l5x0q.lua",
 	"https://raw.githubusercontent.com/deividcomsono/Obsidian/refs/heads/main/Library.lua",
 	"https://cdn.jsdelivr.net/gh/deividcomsono/Obsidian@main/Library.lua",
 	"https://raw.githubusercontent.com/bcba06887-dotcom/Obsidian/main/Library.lua",
@@ -1001,6 +1018,12 @@ local function aimKeyActive()
 	return heldAimKey
 end
 
+local function rageActive()
+	if not CFG.rageEnabled then return false end
+	if CFG.rageAlways then return true end
+	return heldAimKey or CFG.aimKey == "Always"
+end
+
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then return end
 	if matchesAimKey(input) then heldAimKey = true end
@@ -1029,8 +1052,8 @@ local function raycastParams()
 	return params
 end
 
-local function visible(point, origin)
-	if not CFG.wallCheck then return true end
+local function visible(point, origin, force)
+	if not (force or CFG.wallCheck) then return true end
 	local hit = Workspace:Raycast(origin, point - origin, raycastParams())
 	return hit == nil
 end
@@ -1063,6 +1086,85 @@ local function pickTarget(radius, maxDist, preferHead)
 	return best, bestPart, bestPoint
 end
 
+local function partByName(model, name)
+	if not model then return nil end
+	if name == "Head" then
+		return model:FindFirstChild("HeadHB") or model:FindFirstChild("Head")
+	end
+	if name == "UpperTorso" then
+		return model:FindFirstChild("UpperTorso") or model:FindFirstChild("Torso") or model:FindFirstChild("HumanoidRootPart")
+	end
+	if name == "Torso" then
+		return model:FindFirstChild("Torso") or model:FindFirstChild("UpperTorso") or model:FindFirstChild("HumanoidRootPart")
+	end
+	if name == "Random" then
+		local list = {}
+		local names = { "HeadHB", "Head", "UpperTorso", "Torso", "HumanoidRootPart", "Main" }
+		for i = 1, #names do
+			local part = model:FindFirstChild(names[i])
+			if part then list[#list + 1] = part end
+		end
+		if #list == 0 then return nil end
+		return list[math.random(1, #list)]
+	end
+	return partOf(model, true)
+end
+
+local function pickRageTarget(origin, maxDist, partName)
+	local cam = Workspace.CurrentCamera
+	if not cam then return nil end
+	local center = cam.ViewportSize / 2
+	local best, bestPart, bestPoint, bestScore = nil, nil, nil, math.huge
+	local models = refreshModels(false)
+
+	for i = 1, #models do
+		local model = models[i]
+		if isEnemy(model) then
+			local part = partByName(model, partName)
+			if part then
+				local point = part.Position
+				if CFG.ragePrediction > 0 then
+					local okVel, velocity = pcall(function() return part.AssemblyLinearVelocity end)
+					if okVel and velocity then
+						point = point + velocity * CFG.ragePrediction
+					end
+				end
+				local distance = (point - origin).Magnitude
+				if distance <= maxDist then
+					local clear = true
+					if CFG.rageWallCheck then clear = visible(point, origin, true) end
+					if clear then
+						local score = distance
+						if CFG.rageFov < 360 then
+							local screen, onScreen = cam:WorldToViewportPoint(point)
+							if onScreen and screen.Z > 0 then
+								score = (Vector2.new(screen.X, screen.Y) - center).Magnitude
+								if score > CFG.rageFov then score = math.huge end
+							else
+								score = math.huge
+							end
+						end
+						if score < bestScore then
+							best, bestPart, bestPoint, bestScore = model, part, point, score
+						end
+					end
+				end
+			end
+		end
+	end
+	return best, bestPart, bestPoint
+end
+
+local function rageDirection(origin, maxDist)
+	if not rageActive() then return nil end
+	local range = math.min(maxDist or CFG.rageRange, CFG.rageRange)
+	local _, _, point = pickRageTarget(origin, range, CFG.ragePart)
+	if not point then return nil end
+	local delta = point - origin
+	if delta.Magnitude < 0.05 then return nil end
+	return delta.Unit
+end
+
 local function silentDirection(origin, maxDist)
 	if math.random(1, 100) > CFG.silentChance then return nil end
 	local preferHead = math.random(1, 100) <= CFG.headChance
@@ -1093,9 +1195,15 @@ local function installAimHook()
 
 	local original = tool.AimDirection
 	local wrapper = function(selfArg, origin, distance, ...)
-		if CFG.silentAim and aimKeyActive() and not menuIsOpen() and not typing() then
-			local ok, direction = pcall(silentDirection, origin, distance)
-			if ok and direction then return direction end
+		if not menuIsOpen() and not typing() then
+			if CFG.rageEnabled and rageActive() then
+				local ok, direction = pcall(rageDirection, origin, distance)
+				if ok and direction then return direction end
+			end
+			if CFG.silentAim and aimKeyActive() then
+				local ok, direction = pcall(silentDirection, origin, distance)
+				if ok and direction then return direction end
+			end
 		end
 		return original(selfArg, origin, distance, ...)
 	end
@@ -1188,18 +1296,34 @@ local function canAct(shared)
 	return true
 end
 
+local function applyAmmo(tool)
+	if not CFG.infiniteAmmo then return end
+	if type(tool) ~= "table" then return end
+	local clip = tonumber(tool.WeaponFullClipAmmo) or 0
+	if clip <= 0 then return end
+	if type(tool.Ammo) == "number" and tool.Ammo < clip then
+		pcall(function() tool.Ammo = clip end)
+	end
+	local fill = tonumber(tool.FillAmmo)
+	if fill == nil or fill < clip then
+		pcall(function() tool.FillAmmo = clip end)
+	end
+end
+
 local function operate(now)
 	local shared = getShared()
 	if not canAct(shared) then return end
 	local tool = shared.CurrTool
-	if type(tool) ~= "table" or tool.IsMelee or type(tool.Ammo) ~= "number" then return end
+	if type(tool) ~= "table" or tool.IsMelee then return end
+	applyAmmo(tool)
+	if type(tool.Ammo) ~= "number" then return end
 	if shared.Reloading or shared.Firing or shotBusy then return end
 
 	applySpread(tool)
 
 	local clip = tonumber(tool.WeaponFullClipAmmo) or 0
 	local lowAmmo = clip > 0 and tool.Ammo <= clip * CFG.reloadAt / 100
-	if CFG.autoReload and lowAmmo and tool.Ammo < clip
+	if CFG.autoReload and not CFG.infiniteAmmo and lowAmmo and tool.Ammo < clip
 		and (tonumber(tool.FillAmmo) or 0) > 0
 		and type(tool.Reload) == "function"
 		and not shared.MouseDown
@@ -1215,28 +1339,35 @@ local function operate(now)
 
 	if now < nextShot then return end
 
+	local rageNow = CFG.rageEnabled and rageActive()
 	local wantsFire = false
 	if aimState.target then
 		if CFG.autoFire then wantsFire = true end
 		if CFG.triggerbot and ((not CFG.triggerHold) or aimKeyActive()) then wantsFire = true end
+		if rageNow and CFG.rageAutoFire then wantsFire = true end
 	end
-	if not wantsFire or shared.MouseDown then return end
-	if type(tool.CanFire) ~= "function" or type(tool.Activate) ~= "function" then return end
+	if not wantsFire then return end
+	if shared.MouseDown and not rageNow then return end
+	if type(tool.CanFire) ~= "function" then return end
 	if tool.Ammo <= 0 then return end
 
 	local settings = tool.WSettings
-	if type(settings) == "table" and (settings.IsBeamStaff or settings.Minigun or settings.StopShootEffect) then
+	if type(settings) == "table" and not rageNow
+		and (settings.IsBeamStaff or settings.Minigun or settings.StopShootEffect) then
 		return
 	end
-
-	local canFire = false
-	pcall(function() canFire = tool:CanFire() end)
-	if not canFire then return end
 
 	local fireFunction = tool.IsAuto and tool.Shoot or tool.Activate
 	if type(fireFunction) ~= "function" then return end
 
-	nextShot = now + 0.05
+	local canFire = false
+	pcall(function() canFire = tool:CanFire() end)
+	if not canFire and not (CFG.fastFire or rageNow) then return end
+
+	local delay = 0.05
+	if CFG.fastFire then delay = math.max(CFG.fireDelay, 0.01) end
+	if rageNow then delay = math.min(delay, math.max(CFG.rageFireDelay, 0.01)) end
+	nextShot = now + delay
 	shotBusy = true
 	task.spawn(function()
 		pcall(fireFunction, tool)
@@ -1251,6 +1382,8 @@ local aimGroup = Tabs.Combat:AddLeftGroupbox("Silent Aim", "crosshair")
 local fireGroup = Tabs.Combat:AddRightGroupbox("Triggerbot & Auto", "zap")
 local cameraGroup = Tabs.Combat:AddLeftGroupbox("Camera Aim", "move")
 local weaponGroup = Tabs.Combat:AddRightGroupbox("Weapon", "swords")
+local rageGroup = Tabs.Combat:AddLeftGroupbox("Rage Bot", "crosshair")
+local ammoGroup = Tabs.Combat:AddRightGroupbox("Weapon Abuse", "swords")
 
 toggleOf(aimGroup, "SilentAim", "Silent Aim", CFG.silentAim, function(state)
 	CFG.silentAim = state
@@ -1280,6 +1413,44 @@ sliderOf(cameraGroup, "CameraFov", "FOV radius", 20, 500, CFG.cameraFov, 1, func
 sliderOf(cameraGroup, "CameraRange", "Max distance", 50, 1500, CFG.cameraRange, 10, function(value) CFG.cameraRange = value end)
 sliderOf(cameraGroup, "CameraSmooth", "Smoothing", 1, 40, CFG.cameraSmooth, 0.5, function(value) CFG.cameraSmooth = value end)
 
+--// Rage bot
+toggleOf(rageGroup, "RageEnabled", "Rage bot", CFG.rageEnabled, function(state)
+	CFG.rageEnabled = state
+	if not state and aimTool and aimTool.AimDirection == aimWrapper then uninstallAimHook() end
+end)
+toggleOf(rageGroup, "RageAlways", "Always active (ignore aim key)", CFG.rageAlways, function(state) CFG.rageAlways = state end)
+rageGroup:AddDropdown("RageMode", {
+	Text = "Mode",
+	Values = { "Silent", "Camera" },
+	Default = CFG.rageMode,
+	Callback = function(value) CFG.rageMode = value end,
+})
+rageGroup:AddDropdown("RagePart", {
+	Text = "Hit part",
+	Values = { "Head", "UpperTorso", "Torso", "Random" },
+	Default = CFG.ragePart,
+	Callback = function(value) CFG.ragePart = value end,
+})
+sliderOf(rageGroup, "RageRange", "Max distance", 50, 3000, CFG.rageRange, 10, function(value) CFG.rageRange = value end)
+sliderOf(rageGroup, "RageFov", "FOV (360 = all)", 20, 360, CFG.rageFov, 1, function(value) CFG.rageFov = value end)
+sliderOf(rageGroup, "RageSmooth", "Camera smoothing (0 = snap)", 0, 40, CFG.rageSmooth, 0.5, function(value) CFG.rageSmooth = value end)
+sliderOf(rageGroup, "RagePrediction", "Prediction (seconds)", 0, 0.4, CFG.ragePrediction, 0.01, function(value) CFG.ragePrediction = value end)
+toggleOf(rageGroup, "RageAutoFire", "Auto fire", CFG.rageAutoFire, function(state) CFG.rageAutoFire = state end)
+sliderOf(rageGroup, "RageFireDelay", "Fire delay (s)", 0.01, 0.5, CFG.rageFireDelay, 0.01, function(value) CFG.rageFireDelay = value end)
+toggleOf(rageGroup, "RageWallCheck", "Wall check", CFG.rageWallCheck, function(state) CFG.rageWallCheck = state end)
+
+--// Weapon abuse
+toggleOf(ammoGroup, "InfiniteAmmo", "Infinite ammo (client)", CFG.infiniteAmmo, function(state)
+	CFG.infiniteAmmo = state
+	if not state then applyAmmo(nil) end
+end)
+toggleOf(ammoGroup, "FastFire", "Fast fire (client)", CFG.fastFire, function(state) CFG.fastFire = state end)
+sliderOf(ammoGroup, "FireDelay", "Fire delay (s)", 0.01, 0.5, CFG.fireDelay, 0.01, function(value) CFG.fireDelay = value end)
+ammoGroup:AddLabel({
+	Text = "Ammo and cooldown are checked by the server. This keeps your local clip full and fires as fast as the client allows, but the server can still reject shots.",
+	DoesWrap = true,
+})
+
 local weaponLabel = weaponGroup:AddLabel("Waiting for weapon controls")
 
 toggleOf(fireGroup, "Triggerbot", "Triggerbot (while aiming)", CFG.triggerbot, function(state) CFG.triggerbot = state end)
@@ -1306,7 +1477,7 @@ fireGroup:AddButton({
 	end,
 })
 
-fireGroup:AddLabel({ Text = "Fire-rate, hitbox size and ammo are server authoritative and are not implemented.", DoesWrap = true })
+fireGroup:AddLabel({ Text = "Hitbox resize is still resolved server-side from the entity rig. Ammo and fire-rate abuse are client-side (see Weapon Abuse).", DoesWrap = true })
 
 --//============================================================
 --// ESP
@@ -1706,10 +1877,22 @@ end
 --// Camera aim
 --//============================================================
 local function cameraAimStep(dt)
-	if not CFG.cameraAim then return end
-	if not aimKeyActive() then return end
 	local cam = Workspace.CurrentCamera
 	if not cam then return end
+	if CFG.rageEnabled and CFG.rageMode == "Camera" and rageActive() then
+		local _, _, point = pickRageTarget(cam.CFrame.Position, CFG.rageRange, CFG.ragePart)
+		if point then
+			if CFG.rageSmooth <= 0.01 then
+				cam.CFrame = CFrame.lookAt(cam.CFrame.Position, point)
+			else
+				local alpha = 1 - math.exp(-dt * 60 / math.max(CFG.rageSmooth, 1))
+				cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cam.CFrame.Position, point), alpha)
+			end
+			return
+		end
+	end
+	if not CFG.cameraAim then return end
+	if not aimKeyActive() then return end
 	local target, _, point = pickTarget(CFG.cameraFov, CFG.cameraRange, true)
 	if not target or not point then return end
 	local alpha = 1 - math.exp(-dt * 60 / math.max(CFG.cameraSmooth, 1))
@@ -1719,7 +1902,7 @@ end
 --//============================================================
 --// Player: movement helpers
 --//============================================================
-local movement = { flyConn = nil, infJumpConn = nil, antiAfkConn = nil, lastJump = 0 }
+local movement = { flyConn = nil, infJumpConn = nil, antiAfkConn = nil, lastJump = 0, defaultWalk = nil, defaultJump = nil }
 
 local function humanoidOf(char)
 	return char and char:FindFirstChildOfClass("Humanoid")
@@ -1824,6 +2007,14 @@ local utilityGroup = Tabs.Player:AddRightGroupbox("Character", "user")
 
 toggleOf(playerGroup, "WalkEnabled", "Walk speed", CFG.walkEnabled, function(state)
 	CFG.walkEnabled = state
+	local hum = humanoidOf(localCharacter())
+	if hum then
+		if state then
+			if movement.defaultWalk == nil then movement.defaultWalk = hum.WalkSpeed end
+		elseif movement.defaultWalk then
+			hum.WalkSpeed = movement.defaultWalk
+		end
+	end
 	applyMovement()
 end)
 sliderOf(playerGroup, "WalkSpeed", "Speed value", 16, 200, CFG.walkSpeed, 1, function(value)
@@ -1833,6 +2024,14 @@ end)
 
 toggleOf(playerGroup, "JumpEnabled", "Jump power", CFG.jumpEnabled, function(state)
 	CFG.jumpEnabled = state
+	local hum = humanoidOf(localCharacter())
+	if hum then
+		if state then
+			if movement.defaultJump == nil then movement.defaultJump = hum.JumpPower end
+		elseif movement.defaultJump then
+			hum.JumpPower = movement.defaultJump
+		end
+	end
 	applyMovement()
 end)
 sliderOf(playerGroup, "JumpPower", "Jump value", 50, 250, CFG.jumpPower, 1, function(value)
@@ -2088,12 +2287,13 @@ local function updateStats()
 	local targetName = "-"
 	if aimState.target then targetName = displayName(aimState.target) end
 	local text = string.format(
-		"FPS %d   Ping %d ms\nEntities %d   Target %s\nSilent %s   Trigger %s   ESP %s",
+		"FPS %d   Ping %d ms\nEntities %d   Target %s\nSilent %s   Rage %s   Trigger %s   ESP %s",
 		fpsValue,
 		getPing(),
 		#refreshModels(false),
 		targetName,
 		CFG.silentAim and "on" or "off",
+		CFG.rageEnabled and "on" or "off",
 		CFG.triggerbot and "on" or "off",
 		CFG.espEnabled and "on" or "off"
 	)
@@ -2101,6 +2301,24 @@ local function updateStats()
 		pcall(statsLabel.SetText, statsLabel, text)
 	else
 		statsLabel.Text = text
+	end
+
+	if weaponLabel then
+		local shared = getShared()
+		local tool = shared and shared.CurrTool
+		local weaponText
+		if type(tool) == "table" then
+			local clip = tonumber(tool.WeaponFullClipAmmo) or 0
+			local ammo = tonumber(tool.Ammo) or 0
+			weaponText = string.format("%s   %d/%d", tostring(tool.Name or tool.WeaponName or "equipped"), ammo, clip)
+		else
+			weaponText = "No weapon equipped"
+		end
+		if type(weaponLabel.SetText) == "function" then
+			pcall(weaponLabel.SetText, weaponLabel, weaponText)
+		else
+			weaponLabel.Text = weaponText
+		end
 	end
 end
 
@@ -2578,7 +2796,7 @@ local targetClock = 0
 local espClock = 0
 
 local function targetStep(dt)
-	local wants = CFG.triggerbot or CFG.autoFire or CFG.silentAim or CFG.cameraAim
+	local wants = CFG.triggerbot or CFG.autoFire or CFG.silentAim or CFG.cameraAim or CFG.rageEnabled
 	if not wants then
 		aimState.target, aimState.part, aimState.point = nil, nil, nil
 		return
@@ -2586,6 +2804,14 @@ local function targetStep(dt)
 	targetClock = targetClock + dt
 	if targetClock < 1 / 30 then return end
 	targetClock = 0
+	local cam = Workspace.CurrentCamera
+	if CFG.rageEnabled and cam then
+		local t, p, point = pickRageTarget(cam.CFrame.Position, CFG.rageRange, CFG.ragePart)
+		if t then
+			aimState.target, aimState.part, aimState.point = t, p, point
+			return
+		end
+	end
 	aimState.target, aimState.part, aimState.point = pickTarget(CFG.aimFov, CFG.aimRange, true)
 end
 
@@ -2597,15 +2823,19 @@ local function renderStep(dt)
 	cameraAimStep(dt)
 	updateESP()
 	if CFG.rainbowBullets then applyRainbowBullets() end
+	if CFG.infiniteAmmo then
+		local sharedNow = getShared()
+		if sharedNow and sharedNow.CurrTool then applyAmmo(sharedNow.CurrTool) end
+	end
 
 	espClock = espClock + dt
 	if espClock >= 0.6 then
 		espClock = 0
 		syncESP()
 		updateStats()
-		if CFG.silentAim or CFG.triggerbot or CFG.autoFire then installAimHook() end
+		if CFG.silentAim or CFG.triggerbot or CFG.autoFire or CFG.rageEnabled then installAimHook() end
 		if CFG.noRecoil and not recoilModule then installRecoilHook() end
-		if not CFG.silentAim and aimTool then uninstallAimHook() end
+		if not (CFG.silentAim or CFG.rageEnabled or CFG.triggerbot or CFG.autoFire) and aimTool then uninstallAimHook() end
 	end
 end
 
