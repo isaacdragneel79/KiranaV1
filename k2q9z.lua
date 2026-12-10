@@ -22,7 +22,7 @@ local Workspace    = workspace
 local Camera       = Workspace.CurrentCamera
 
 local SCRIPT_NAME   = "Nova"
-local SCRIPT_VERSION = "1.1.0"
+local SCRIPT_VERSION = "1.2.1"
 
 --//============================================================
 --// Owner lock
@@ -350,6 +350,7 @@ CFG = {
 	rageWallCheck  = false,
 	ragePrediction = 0,
 	rageFireDelay  = 0.03,
+	rageSpin       = true,
 	-- weapon abuse
 	infiniteAmmo   = false,
 	fastFire       = false,
@@ -403,6 +404,14 @@ CFG = {
 --//============================================================
 --// UI library (Obsidian) + fallback
 --//============================================================
+local Util = { frames = {} }
+
+function Util.windowSize()
+	local viewport = (Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize) or Vector2.new(1280, 720)
+	local width = math.max(480, math.min(700, math.floor(viewport.X - 80)))
+	local height = math.max(360, math.min(600, math.floor(viewport.Y - 120)))
+	return UDim2.fromOffset(width, height)
+end
 local LIBRARY_SOURCES = {
 	"https://raw.githubusercontent.com/isaacdragneel79/KiranaV1/main/l5x0q.lua",
 	"https://raw.githubusercontent.com/deividcomsono/Obsidian/refs/heads/main/Library.lua",
@@ -457,9 +466,12 @@ local function buildFallback()
 		DisplayOrder = 250,
 	}, pg)
 
+	local vp = (Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize) or Vector2.new(1280, 720)
+	local winW = math.max(420, math.min(620, math.floor(vp.X - 60)))
+	local winH = math.max(320, math.min(520, math.floor(vp.Y - 90)))
 	local window = new("Frame", {
-		Size = UDim2.fromOffset(560, 500),
-		Position = UDim2.new(0.5, -280, 0.5, -250),
+		Size = UDim2.fromOffset(winW, winH),
+		Position = UDim2.new(0.5, -math.floor(winW / 2), 0.5, -math.floor(winH / 2)),
 		BackgroundColor3 = Color3.fromRGB(17, 17, 21),
 		BorderSizePixel = 0,
 		Active = true,
@@ -511,6 +523,7 @@ local function buildFallback()
 
 	UserInputService.InputBegan:Connect(function(input, gp)
 		if gp then return end
+		if not gui.Parent then return end
 		if UserInputService:GetFocusedTextBox() then return end
 		if input.KeyCode == Enum.KeyCode.Insert or input.KeyCode == Enum.KeyCode.RightShift then
 			window.Visible = not window.Visible
@@ -518,6 +531,12 @@ local function buildFallback()
 	end)
 
 	local Library = { Options = {}, Toggles = {} }
+	Library.RootFrame = window
+	Library.RootGui = gui
+
+	function Library:Unload()
+		pcall(function() gui:Destroy() end)
+	end
 
 	-- Hide/show from the Insert key as well as the on-screen button.
 	function Library:Toggle(value)
@@ -542,6 +561,7 @@ local function buildFallback()
 					Visible = false,
 				}, pageHost)
 				page:SetAttribute("NovaTab", true)
+				Util.frames[#Util.frames + 1] = page
 				new("UIListLayout", {
 					Padding = UDim.new(0, 6),
 					SortOrder = Enum.SortOrder.LayoutOrder,
@@ -936,6 +956,7 @@ local Window = Library:CreateWindow({
 	NotifySide = "Right",
 	ShowCustomCursor = true,
 	ToggleKeybind = Enum.KeyCode.Insert,
+	Size = Util.windowSize and Util.windowSize() or UDim2.fromOffset(620, 520),
 })
 
 local Tabs = {
@@ -1010,7 +1031,11 @@ local function matchesAimKey(input)
 	local ok, match = pcall(function()
 		return input.KeyCode ~= Enum.KeyCode.Unknown and input.KeyCode.Name == key
 	end)
-	return ok and match
+	if ok and match then return true end
+	if key == "Shift" then
+		return input.KeyCode == Enum.KeyCode.LeftShift or input.KeyCode == Enum.KeyCode.RightShift
+	end
+	return false
 end
 
 local function aimKeyActive()
@@ -1110,10 +1135,111 @@ local function partByName(model, name)
 	return partOf(model, true)
 end
 
-local function pickRageTarget(origin, maxDist, partName)
-	local cam = Workspace.CurrentCamera
-	if not cam then return nil end
+--//============================================================
+--// Rage engine: Entity module pipeline with part fallback
+--//============================================================
+local Rage = {}
+do
+local rageModules = {
+	folder = nil,
+	shot = nil,
+	hitboxes = nil,
+	render = nil,
+	prediction = nil,
+	trace = nil,
+	codec = nil,
+	config = nil,
+	tickRate = 60,
+	stamp = -1e9,
+}
+
+local function entityModuleIn(folder, name)
+	if not folder then return nil end
+	return moduleOf(folder:FindFirstChild(name))
+end
+
+local function refreshRageModules(force)
+	local folder = ReplicatedStorage:FindFirstChild("Entity")
+	local now = os.clock()
+	if not force and folder == rageModules.folder and (now - rageModules.stamp) < 1 then
+		return rageModules
+	end
+	rageModules.folder = folder
+	rageModules.stamp = now
+	rageModules.shot = entityModuleIn(folder, "ShotClient")
+	rageModules.hitboxes = entityModuleIn(folder, "Hitboxes")
+	rageModules.render = entityModuleIn(folder, "EntityRender")
+	rageModules.prediction = entityModuleIn(folder, "EntityPrediction")
+	rageModules.trace = entityModuleIn(folder, "ShotTrace")
+	rageModules.codec = entityModuleIn(folder, "EntityCodec")
+	rageModules.config = entityModuleIn(folder, "EntityConfig")
+	local rate = tonumber(rageModules.config and rageModules.config.TICK_RATE)
+	rageModules.tickRate = (rate and rate > 0) and rate or 60
+	return rageModules
+end
+
+local function moduleCall(mod, name, ...)
+	if type(mod) ~= "table" or type(mod[name]) ~= "function" then return nil end
+	local ok, result = pcall(mod[name], mod, ...)
+	if ok then return result end
+	return nil
+end
+
+local function isVector3(value)
+	if type(value) ~= "userdata" and type(value) ~= "table" then return false end
+	local ok = pcall(function() return value.X + value.Y + value.Z end)
+	return ok
+end
+
+local function poseModelOf(pose)
+	if type(pose) ~= "table" then return nil end
+	return pose.Model or pose.model
+end
+
+local function posePositionOf(pose, model)
+	if type(pose) == "table" then
+		local pos = pose.Pos or pose.Position
+		if isVector3(pos) then return pos end
+	end
+	local part = model and partOf(model, false)
+	return part and part.Position or nil
+end
+
+local function boxPositionOf(box)
+	if type(box) ~= "table" then return nil end
+	local cf = box.CFrame or box.cframe
+	if cf ~= nil then
+		local ok, pos = pcall(function() return cf.Position end)
+		if ok and isVector3(pos) then return pos end
+	end
+	local pos = box.Position or box.pos
+	if isVector3(pos) then return pos end
+	return nil
+end
+
+local function withinRageFov(cam, point)
+	if CFG.rageFov >= 360 then return true end
+	if not cam then return false end
+	local screen, onScreen = cam:WorldToViewportPoint(point)
+	if not onScreen or screen.Z <= 0 then return false end
 	local center = cam.ViewportSize / 2
+	return (Vector2.new(screen.X, screen.Y) - center).Magnitude <= CFG.rageFov
+end
+
+local function rageOriginPoses()
+	local modules = refreshRageModules(false)
+	local origin = moduleCall(modules.shot, "Origin")
+	local poses = moduleCall(modules.shot, "GetPoses")
+	if not isVector3(origin) then
+		local cam = Workspace.CurrentCamera
+		origin = cam and cam.CFrame.Position or nil
+	end
+	return origin, poses, modules
+end
+
+local function pickRageTargetLegacy(origin, maxDist, partName)
+	local cam = Workspace.CurrentCamera
+	if not cam or not origin then return nil end
 	local best, bestPart, bestPoint, bestScore = nil, nil, nil, math.huge
 	local models = refreshModels(false)
 
@@ -1125,23 +1251,19 @@ local function pickRageTarget(origin, maxDist, partName)
 				local point = part.Position
 				if CFG.ragePrediction > 0 then
 					local okVel, velocity = pcall(function() return part.AssemblyLinearVelocity end)
-					if okVel and velocity then
+					if okVel and isVector3(velocity) then
 						point = point + velocity * CFG.ragePrediction
 					end
 				end
 				local distance = (point - origin).Magnitude
-				if distance <= maxDist then
-					local clear = true
-					if CFG.rageWallCheck then clear = visible(point, origin, true) end
+				if distance <= maxDist and withinRageFov(cam, point) then
+					local clear = (not CFG.rageWallCheck) or visible(point, origin, true)
 					if clear then
 						local score = distance
 						if CFG.rageFov < 360 then
 							local screen, onScreen = cam:WorldToViewportPoint(point)
 							if onScreen and screen.Z > 0 then
-								score = (Vector2.new(screen.X, screen.Y) - center).Magnitude
-								if score > CFG.rageFov then score = math.huge end
-							else
-								score = math.huge
+								score = (Vector2.new(screen.X, screen.Y) - cam.ViewportSize / 2).Magnitude
 							end
 						end
 						if score < bestScore then
@@ -1155,14 +1277,154 @@ local function pickRageTarget(origin, maxDist, partName)
 	return best, bestPart, bestPoint
 end
 
-local function rageDirection(origin, maxDist)
+local rageCursor = 0
+local rageBoxBuffer = {}
+
+local function ragePickModules(origin, maxDist, poses, ignore, settings, tool, partName)
+	local modules = refreshRageModules(false)
+	local hitboxes = modules.hitboxes
+	local trace = modules.trace
+	if not origin or not hitboxes or not trace then return nil end
+	if type(hitboxes.GetBoxes) ~= "function" or type(trace.Hitscan) ~= "function" then return nil end
+
+	if type(poses) ~= "table" then poses = moduleCall(modules.shot, "GetPoses") end
+	if type(poses) ~= "table" then return nil end
+	if type(ignore) ~= "table" then ignore = moduleCall(modules.shot, "Ignore") end
+	if type(ignore) ~= "table" then ignore = {} end
+
+	local cap = math.min(
+		CFG.rageRange,
+		tonumber(maxDist) or math.huge,
+		tonumber(settings and settings.MaxDist) or tonumber(trace.DEFAULT_MAX_DIST) or CFG.rageRange
+	)
+
+	local candidates = {}
+	for _, pose in ipairs(poses) do
+		local model = poseModelOf(pose)
+		if model and not ignore[model] and isEnemy(model) then
+			local position = posePositionOf(pose, model)
+			if position then
+				local distance = (position - origin).Magnitude
+				if distance <= cap + (tonumber(pose.Radius) or 5) then
+					candidates[#candidates + 1] = { pose = pose, model = model, distance = distance }
+				end
+			end
+		end
+	end
+	if #candidates == 0 then return nil end
+	table.sort(candidates, function(a, b) return a.distance < b.distance end)
+
+	local startIndex = rageCursor % #candidates + 1
+	if aimState.target then
+		for index, candidate in ipairs(candidates) do
+			if candidate.model == aimState.target then
+				startIndex = index
+				break
+			end
+		end
+	end
+
+	local exclude = moduleCall(modules.shot, "Exclude")
+	local params
+	if type(trace.Params) == "function" then
+		local ok, result = pcall(trace.Params, exclude)
+		if ok then params = result end
+	end
+
+	local cam = Workspace.CurrentCamera
+	local limit = math.min(5, #candidates)
+	for step = 0, limit - 1 do
+		local index = (startIndex - 1 + step) % #candidates + 1
+		local candidate = candidates[index]
+		rageBoxBuffer = {}
+		local okBoxes, boxes = pcall(hitboxes.GetBoxes, hitboxes, candidate.pose, rageBoxBuffer)
+		if okBoxes and type(boxes) == "table" then
+			for _, box in ipairs(boxes) do
+				local zone = type(box) == "table" and (box.Zone or box.zone) or nil
+				local zoneOk = true
+				if partName == "Head" and zone ~= nil and zone ~= "Head" then zoneOk = false end
+				if (partName == "Torso" or partName == "UpperTorso") and zone == "Head" then zoneOk = false end
+				local point = zoneOk and boxPositionOf(box) or nil
+				if point then
+					local delta = point - origin
+					local magnitude = delta.Magnitude
+					if magnitude >= 0.01 and magnitude <= cap and withinRageFov(cam, point) then
+						local ignoreCopy = {}
+						for model, value in pairs(ignore) do ignoreCopy[model] = value end
+						local okHit, result = pcall(
+							trace.Hitscan,
+							LocalPlayer,
+							origin,
+							delta.Unit,
+							tool,
+							params,
+							poses,
+							ignoreCopy
+						)
+						if okHit and type(result) == "table" then
+							local hits = result.Hits or result
+							for _, hit in ipairs(hits) do
+								local hitModel = type(hit) == "table" and (hit.Model or hit.model) or nil
+								if hitModel == candidate.model and not (type(hit) == "table" and hit.Ward) then
+									rageCursor = index
+									return candidate.model, partOf(candidate.model, partName == "Head"), point
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function pickRageTarget(origin, maxDist, partName, poses, ignore, settings)
+	local modules = refreshRageModules(false)
+	if origin == nil then
+		local moduleOrigin, modulePoses = rageOriginPoses()
+		origin = moduleOrigin
+		if poses == nil then poses = modulePoses end
+	end
+	if origin and modules.hitboxes and modules.trace then
+		local shared = getShared()
+		local tool = type(shared) == "table" and shared.CurrTool or nil
+		if type(settings) ~= "table" and type(tool) == "table" then settings = tool.WSettings end
+		local model, part, point = ragePickModules(origin, maxDist, poses, ignore, settings, tool, partName)
+		if model then return model, part, point end
+	end
+	local fallbackOrigin = origin
+	if not fallbackOrigin then
+		local cam = Workspace.CurrentCamera
+		fallbackOrigin = cam and cam.CFrame.Position or nil
+	end
+	if not fallbackOrigin then return nil end
+	return pickRageTargetLegacy(fallbackOrigin, maxDist or CFG.rageRange, partName)
+end
+
+local function rageDirection(origin, maxDist, poses, ignore)
 	if not rageActive() then return nil end
-	local range = math.min(maxDist or CFG.rageRange, CFG.rageRange)
-	local _, _, point = pickRageTarget(origin, range, CFG.ragePart)
+	if origin == nil then
+		local moduleOrigin, modulePoses = rageOriginPoses()
+		origin = moduleOrigin
+		if poses == nil then poses = modulePoses end
+	end
+	if not origin then return nil end
+	local range = math.min(tonumber(maxDist) or CFG.rageRange, CFG.rageRange)
+	local model, part, point = pickRageTarget(origin, range, CFG.ragePart, poses, ignore)
 	if not point then return nil end
+	aimState.target, aimState.part, aimState.point = model, part, point
 	local delta = point - origin
 	if delta.Magnitude < 0.05 then return nil end
 	return delta.Unit
+end
+
+Rage.modules = rageModules
+Rage.refresh = refreshRageModules
+Rage.call = moduleCall
+Rage.originPoses = rageOriginPoses
+Rage.pick = pickRageTarget
+Rage.direction = rageDirection
 end
 
 local function silentDirection(origin, maxDist)
@@ -1179,11 +1441,125 @@ end
 --//============================================================
 --// Combat: hooks
 --//============================================================
+local Hooks = {}
+do
 local aimTool, aimOriginal, aimWrapper
+local shotClient, shotOriginal, shotWrapper
+local spinCodec, spinInputsOriginal, spinViewOriginal, spinInputsWrapper, spinViewWrapper
+
+local function spinYaw(tick)
+	local rate = tonumber(Rage.modules.tickRate) or 60
+	if rate <= 0 then rate = 60 end
+	return (tick * (math.pi * 3 / rate)) % (2 * math.pi)
+end
+
+local function spinStateOk()
+	if not (CFG.rageEnabled and CFG.rageSpin and rageActive()) then return false end
+	if menuIsOpen() or typing() then return false end
+	local shared = getShared()
+	if type(shared) == "table" then
+		if shared.Dead or shared.Disabled or shared.Swapping or shared.UsingAbility or shared.Dancing then
+			return false
+		end
+	end
+	local prediction = Rage.refresh(false).prediction
+	if prediction and type(prediction.GetState) == "function" then
+		local ok, state = pcall(prediction.GetState, prediction)
+		if ok and type(state) == "table" then
+			if state.Flying or state.Climbing then return false end
+			if (tonumber(state.ZipId) or 0) ~= 0 or (tonumber(state.RCKind) or 0) ~= 0 then return false end
+		end
+	end
+	return true
+end
+
+local function spinTick()
+	local prediction = Rage.refresh(false).prediction
+	if prediction and type(prediction.GetTick) == "function" then
+		local ok, tick = pcall(prediction.GetTick, prediction)
+		if ok and tonumber(tick) then return tonumber(tick) end
+	end
+	return math.floor(os.clock() * (tonumber(Rage.modules.tickRate) or 60))
+end
+
+local function uninstallSpinHooks()
+	if spinCodec and spinInputsOriginal and spinCodec.EncodeInputs == spinInputsWrapper then
+		pcall(function() spinCodec.EncodeInputs = spinInputsOriginal end)
+	end
+	if spinCodec and spinViewOriginal and spinCodec.EncodeView == spinViewWrapper then
+		pcall(function() spinCodec.EncodeView = spinViewOriginal end)
+	end
+	spinCodec, spinInputsOriginal, spinViewOriginal, spinInputsWrapper, spinViewWrapper = nil, nil, nil, nil, nil
+end
+
+local function installSpinHooks()
+	local codec = Rage.refresh(false).codec
+	if type(codec) ~= "table" then return end
+	if codec ~= spinCodec then
+		uninstallSpinHooks()
+		spinCodec = codec
+	end
+
+	if type(spinCodec.EncodeInputs) == "function" and spinCodec.EncodeInputs ~= spinInputsWrapper then
+		local original = spinCodec.EncodeInputs
+		local wrapper = function(inputs, ...)
+			local okState, spin = pcall(spinStateOk)
+			if okState and spin and type(inputs) == "table" and #inputs > 0 then
+				local list, valid = {}, true
+				for index, entry in ipairs(inputs) do
+					if type(entry) ~= "table" or type(entry.Tick) ~= "number" then
+						valid = false
+						break
+					end
+					local copy = {}
+					for key, value in pairs(entry) do copy[key] = value end
+					copy.Yaw = spinYaw(entry.Tick)
+					list[index] = copy
+				end
+				if valid then
+					local okCall, result = pcall(original, list, ...)
+					if okCall then return result end
+				end
+			end
+			return original(inputs, ...)
+		end
+		if pcall(function() spinCodec.EncodeInputs = wrapper end) and spinCodec.EncodeInputs == wrapper then
+			spinInputsOriginal, spinInputsWrapper = original, wrapper
+		end
+	end
+
+	if type(spinCodec.EncodeView) == "function" and spinCodec.EncodeView ~= spinViewWrapper then
+		local original = spinCodec.EncodeView
+		local wrapper = function(selfArg, direction, ...)
+			local okState, spin = pcall(spinStateOk)
+			if okState and spin then
+				local yaw = spinYaw(spinTick())
+				direction = Vector3.new(-math.sin(yaw), 0, -math.cos(yaw))
+			end
+			return original(selfArg, direction, ...)
+		end
+		if pcall(function() spinCodec.EncodeView = wrapper end) and spinCodec.EncodeView == wrapper then
+			spinViewOriginal, spinViewWrapper = original, wrapper
+		end
+	end
+end
+
+local function combatHookDirection(origin, distance, poses, ignore)
+	if menuIsOpen() or typing() then return nil end
+	if CFG.rageEnabled and rageActive() then
+		local ok, direction = pcall(Rage.direction, origin, distance, poses, ignore)
+		if ok and direction then return direction end
+	end
+	if CFG.silentAim and aimKeyActive() then
+		local ok, direction = pcall(silentDirection, origin, distance)
+		if ok and direction then return direction end
+	end
+	return nil
+end
 
 local function installAimHook()
 	local shared = getShared()
-	local tool = shared and shared.CurrTool
+	local tool = type(shared) == "table" and shared.CurrTool or nil
 	if tool and tool == aimTool and aimTool.AimDirection == aimWrapper then return end
 
 	if aimTool and aimOriginal and aimTool.AimDirection == aimWrapper then
@@ -1195,16 +1571,8 @@ local function installAimHook()
 
 	local original = tool.AimDirection
 	local wrapper = function(selfArg, origin, distance, ...)
-		if not menuIsOpen() and not typing() then
-			if CFG.rageEnabled and rageActive() then
-				local ok, direction = pcall(rageDirection, origin, distance)
-				if ok and direction then return direction end
-			end
-			if CFG.silentAim and aimKeyActive() then
-				local ok, direction = pcall(silentDirection, origin, distance)
-				if ok and direction then return direction end
-			end
-		end
+		local direction = combatHookDirection(origin, distance, ...)
+		if direction then return direction end
 		return original(selfArg, origin, distance, ...)
 	end
 
@@ -1218,6 +1586,58 @@ local function uninstallAimHook()
 		pcall(function() aimTool.AimDirection = aimOriginal end)
 	end
 	aimTool, aimOriginal, aimWrapper = nil, nil, nil
+end
+
+local function installShotHook()
+	local shot = Rage.refresh(false).shot
+	if type(shot) ~= "table" or type(shot.AimDirection) ~= "function" then return end
+	if shotClient == shot and shot.AimDirection == shotWrapper then return end
+
+	if shotClient and shotOriginal and shotClient.AimDirection == shotWrapper then
+		pcall(function() shotClient.AimDirection = shotOriginal end)
+	end
+	shotClient, shotOriginal, shotWrapper = nil, nil, nil
+
+	local original = shot.AimDirection
+	local wrapper = function(selfArg, origin, distance, poses, ignore, ...)
+		local direction = combatHookDirection(origin, distance, poses, ignore)
+		if direction then return direction end
+		return original(selfArg, origin, distance, poses, ignore, ...)
+	end
+
+	if pcall(function() shot.AimDirection = wrapper end) and shot.AimDirection == wrapper then
+		shotClient, shotOriginal, shotWrapper = shot, original, wrapper
+	end
+end
+
+local function uninstallShotHook()
+	if shotClient and shotOriginal and shotClient.AimDirection == shotWrapper then
+		pcall(function() shotClient.AimDirection = shotOriginal end)
+	end
+	shotClient, shotOriginal, shotWrapper = nil, nil, nil
+end
+
+local function combatHooksWanted()
+	return CFG.silentAim or CFG.triggerbot or CFG.autoFire or CFG.rageEnabled
+end
+
+local function installCombatHooks()
+	installAimHook()
+	installShotHook()
+	if CFG.rageEnabled and CFG.rageSpin then installSpinHooks() end
+end
+
+local function uninstallCombatHooks()
+	uninstallAimHook()
+	uninstallShotHook()
+	uninstallSpinHooks()
+end
+Hooks.install = installCombatHooks
+Hooks.uninstall = uninstallCombatHooks
+Hooks.wanted = combatHooksWanted
+Hooks.installSpin = installSpinHooks
+Hooks.uninstallSpin = uninstallSpinHooks
+Hooks.direction = combatHookDirection
 end
 
 local recoilModule, recoilOriginal, recoilWrapper
@@ -1321,9 +1741,11 @@ local function operate(now)
 
 	applySpread(tool)
 
+	local rageNow = CFG.rageEnabled and rageActive()
+
 	local clip = tonumber(tool.WeaponFullClipAmmo) or 0
 	local lowAmmo = clip > 0 and tool.Ammo <= clip * CFG.reloadAt / 100
-	if CFG.autoReload and not CFG.infiniteAmmo and lowAmmo and tool.Ammo < clip
+	if (CFG.autoReload or rageNow) and not CFG.infiniteAmmo and lowAmmo and tool.Ammo < clip
 		and (tonumber(tool.FillAmmo) or 0) > 0
 		and type(tool.Reload) == "function"
 		and not shared.MouseDown
@@ -1339,34 +1761,61 @@ local function operate(now)
 
 	if now < nextShot then return end
 
-	local rageNow = CFG.rageEnabled and rageActive()
+	local settings = tool.WSettings
+	if type(settings) == "table"
+		and (settings.IsBeamStaff or settings.Minigun or settings.StopShootEffect) then
+		return
+	end
+	if type(tool.CanFire) ~= "function" then return end
+	if tool.Ammo <= 0 then return end
+
+	-- Rage bot: the game's own shot path is redirected by the ShotClient / tool
+	-- AimDirection hook. Auto fire only runs while the mouse button is released,
+	-- so we never double-fire with the game's manual shot.
+	if rageNow then
+		if shared.MouseDown or not CFG.rageAutoFire then return end
+		local origin, poses, modules = Rage.originPoses()
+		if not origin then return end
+		local ignore = Rage.call(modules.shot, "Ignore")
+		local model, part, point = Rage.pick(origin, CFG.rageRange, CFG.ragePart, poses, ignore, settings)
+		if not model or not point then return end
+		aimState.target, aimState.part, aimState.point = model, part, point
+
+		local canFire = false
+		pcall(function() canFire = tool:CanFire() end)
+		if not canFire then
+			nextShot = now + 0.1
+			return
+		end
+
+		local fireFunction = tool.IsAuto and tool.Shoot or tool.Activate
+		if type(fireFunction) ~= "function" then return end
+		nextShot = now + math.max(CFG.rageFireDelay, 0.01)
+		shotBusy = true
+		task.spawn(function()
+			pcall(fireFunction, tool)
+			shotBusy = false
+		end)
+		return
+	end
+
 	local wantsFire = false
 	if aimState.target then
 		if CFG.autoFire then wantsFire = true end
 		if CFG.triggerbot and ((not CFG.triggerHold) or aimKeyActive()) then wantsFire = true end
-		if rageNow and CFG.rageAutoFire then wantsFire = true end
 	end
 	if not wantsFire then return end
-	if shared.MouseDown and not rageNow then return end
-	if type(tool.CanFire) ~= "function" then return end
-	if tool.Ammo <= 0 then return end
-
-	local settings = tool.WSettings
-	if type(settings) == "table" and not rageNow
-		and (settings.IsBeamStaff or settings.Minigun or settings.StopShootEffect) then
-		return
-	end
+	if shared.MouseDown then return end
 
 	local fireFunction = tool.IsAuto and tool.Shoot or tool.Activate
 	if type(fireFunction) ~= "function" then return end
 
 	local canFire = false
 	pcall(function() canFire = tool:CanFire() end)
-	if not canFire and not (CFG.fastFire or rageNow) then return end
+	if not canFire and not CFG.fastFire then return end
 
 	local delay = 0.05
 	if CFG.fastFire then delay = math.max(CFG.fireDelay, 0.01) end
-	if rageNow then delay = math.min(delay, math.max(CFG.rageFireDelay, 0.01)) end
 	nextShot = now + delay
 	shotBusy = true
 	task.spawn(function()
@@ -1387,7 +1836,11 @@ local ammoGroup = Tabs.Combat:AddRightGroupbox("Weapon Abuse", "swords")
 
 toggleOf(aimGroup, "SilentAim", "Silent Aim", CFG.silentAim, function(state)
 	CFG.silentAim = state
-	if not state then uninstallAimHook() end
+	if state then
+		Hooks.install()
+	elseif not Hooks.wanted() then
+		Hooks.uninstall()
+	end
 end)
 
 aimGroup:AddDropdown("AimKey", {
@@ -1416,7 +1869,20 @@ sliderOf(cameraGroup, "CameraSmooth", "Smoothing", 1, 40, CFG.cameraSmooth, 0.5,
 --// Rage bot
 toggleOf(rageGroup, "RageEnabled", "Rage bot", CFG.rageEnabled, function(state)
 	CFG.rageEnabled = state
-	if not state and aimTool and aimTool.AimDirection == aimWrapper then uninstallAimHook() end
+	if state then
+		Hooks.install()
+	else
+		Hooks.uninstallSpin()
+		if not Hooks.wanted() then Hooks.uninstall() end
+	end
+end)
+toggleOf(rageGroup, "RageSpin", "Spin bot (yaw spoof)", CFG.rageSpin, function(state)
+	CFG.rageSpin = state
+	if not state then
+		Hooks.uninstallSpin()
+	elseif CFG.rageEnabled then
+		Hooks.installSpin()
+	end
 end)
 toggleOf(rageGroup, "RageAlways", "Always active (ignore aim key)", CFG.rageAlways, function(state) CFG.rageAlways = state end)
 rageGroup:AddDropdown("RageMode", {
@@ -1438,6 +1904,7 @@ sliderOf(rageGroup, "RagePrediction", "Prediction (seconds)", 0, 0.4, CFG.ragePr
 toggleOf(rageGroup, "RageAutoFire", "Auto fire", CFG.rageAutoFire, function(state) CFG.rageAutoFire = state end)
 sliderOf(rageGroup, "RageFireDelay", "Fire delay (s)", 0.01, 0.5, CFG.rageFireDelay, 0.01, function(value) CFG.rageFireDelay = value end)
 toggleOf(rageGroup, "RageWallCheck", "Wall check", CFG.rageWallCheck, function(state) CFG.rageWallCheck = state end)
+Util.rageStatusLabel = rageGroup:AddLabel("Entity modules: checking...")
 
 --// Weapon abuse
 toggleOf(ammoGroup, "InfiniteAmmo", "Infinite ammo (client)", CFG.infiniteAmmo, function(state)
@@ -1469,7 +1936,7 @@ end)
 fireGroup:AddButton({
 	Text = "Reset aim hooks",
 	Func = function()
-		uninstallAimHook()
+		Hooks.uninstall()
 		uninstallRecoilHook()
 		restoreSpread()
 		notify("Weapon hooks restored")
@@ -1699,7 +2166,7 @@ local function updateESPObject(model, obj, cam)
 			if length > 2 then
 				obj.tracer.Position = UDim2.fromOffset((from.X + to.X) / 2, (from.Y + to.Y) / 2 - 0.5)
 				obj.tracer.Size = UDim2.fromOffset(length, 1)
-				obj.tracer.Rotation = math.deg(math.atan2(delta.Y, delta.X))
+				obj.tracer.Rotation = math.deg(math.atan(delta.Y, delta.X))
 				obj.tracer.BackgroundColor3 = CFG.espColor
 			else
 				obj.tracer.Visible = false
@@ -1879,7 +2346,7 @@ local function cameraAimStep(dt)
 	local cam = Workspace.CurrentCamera
 	if not cam then return end
 	if CFG.rageEnabled and CFG.rageMode == "Camera" and rageActive() and not menuIsOpen() and not typing() then
-		local _, _, point = pickRageTarget(cam.CFrame.Position, CFG.rageRange, CFG.ragePart)
+		local _, _, point = Rage.pick(cam.CFrame.Position, CFG.rageRange, CFG.ragePart)
 		if point then
 			if CFG.rageSmooth <= 0.01 then
 				cam.CFrame = CFrame.lookAt(cam.CFrame.Position, point)
@@ -2352,7 +2819,7 @@ miscGroup:AddButton({
 	Func = function()
 		unloaded = true
 		pcall(function() RunService:UnbindFromRenderStep("NovaRender") end)
-		uninstallAimHook()
+		Hooks.uninstall()
 		uninstallRecoilHook()
 		restoreSpread()
 		stopFly()
@@ -2791,6 +3258,103 @@ end)
 --//============================================================
 --// Target tracking + render loop
 --//============================================================
+--// UI hardening: vertical scrolling for every tab container
+function Util.root()
+	local lib = Library
+	if type(lib) ~= "table" then return nil end
+	local root = lib.RootFrame
+	if root == nil and lib.Window ~= nil then root = lib.Window.MainFrame end
+	return root
+end
+
+function Util.tuneScroll(frame)
+	pcall(function()
+		frame.ScrollingEnabled = true
+		frame.ScrollingDirection = Enum.ScrollingDirection.Y
+		frame.ClipsDescendants = true
+		frame.ElasticBehavior = Enum.ElasticBehavior.Never
+		if (frame.ScrollBarThickness or 0) < 5 then frame.ScrollBarThickness = 5 end
+		if (frame.ScrollBarImageTransparency or 0) < 0.35 then frame.ScrollBarImageTransparency = 0.35 end
+
+		local height = 0
+		local count = 0
+		for _, child in ipairs(frame:GetChildren()) do
+			if child:IsA("GuiObject") and child.Visible then
+				count = count + 1
+				height = height + child.AbsoluteSize.Y
+			end
+		end
+		local layout = frame:FindFirstChildOfClass("UIListLayout")
+		if layout and count > 1 then
+			height = height + (count - 1) * layout.Padding.Offset
+		end
+		local pad = frame:FindFirstChildOfClass("UIPadding")
+		if pad then
+			height = height + pad.PaddingTop.Offset + pad.PaddingBottom.Offset
+		end
+		if height > 1 then
+			local canvas = frame.AbsoluteCanvasSize.Y
+			if frame.AutomaticCanvasSize == Enum.AutomaticSize.None or canvas < height - 3 then
+				frame.AutomaticCanvasSize = Enum.AutomaticSize.None
+				frame.CanvasSize = UDim2.fromOffset(0, math.ceil(height))
+			end
+		end
+	end)
+end
+
+function Util.hardenTabScrolling()
+	local now = os.clock()
+	if now - (Util.scrollStamp or 0) < 2.5 then return end
+	Util.scrollStamp = now
+
+	local root = Util.root()
+	if root then
+		local function walk(node, depth)
+			if depth > 12 then return end
+			if node:IsA("ScrollingFrame") then Util.tuneScroll(node) end
+			for _, child in ipairs(node:GetChildren()) do
+				if child:IsA("GuiObject") then walk(child, depth + 1) end
+			end
+		end
+		pcall(walk, root, 0)
+	end
+	for index = #Util.frames, 1, -1 do
+		local frame = Util.frames[index]
+		if frame and frame.Parent then
+			Util.tuneScroll(frame)
+		else
+			table.remove(Util.frames, index)
+		end
+	end
+end
+
+function Util.updateRageStatus()
+	local label = Util.rageStatusLabel
+	if not label then return end
+	local modules = Rage.refresh(false)
+	local names = { "shot", "hitboxes", "trace", "prediction", "codec", "render" }
+	local found = 0
+	for index = 1, #names do
+		if modules[names[index]] ~= nil then found = found + 1 end
+	end
+	local text
+	if modules.shot and modules.hitboxes and modules.trace then
+		text = "Entity modules: " .. found .. "/6 - trace pick"
+	elseif modules.shot then
+		text = "Entity modules: " .. found .. "/6 - part fallback"
+	else
+		text = "Entity modules: none - part fallback"
+	end
+	if CFG.rageEnabled and CFG.rageSpin and modules.codec then
+		text = text .. " + spin"
+	end
+	if type(label.SetText) == "function" then
+		pcall(label.SetText, label, text)
+	else
+		pcall(function() label.Text = text end)
+	end
+end
+
 local targetClock = 0
 local espClock = 0
 
@@ -2805,7 +3369,7 @@ local function targetStep(dt)
 	targetClock = 0
 	local cam = Workspace.CurrentCamera
 	if CFG.rageEnabled and cam then
-		local t, p, point = pickRageTarget(cam.CFrame.Position, CFG.rageRange, CFG.ragePart)
+		local t, p, point = Rage.pick(cam.CFrame.Position, CFG.rageRange, CFG.ragePart)
 		if t then
 			aimState.target, aimState.part, aimState.point = t, p, point
 			return
@@ -2835,9 +3399,14 @@ local function renderStep(dt)
 		espClock = 0
 		syncESP()
 		updateStats()
-		if CFG.silentAim or CFG.triggerbot or CFG.autoFire or CFG.rageEnabled then installAimHook() end
+		if Hooks.wanted() then
+			Hooks.install()
+		else
+			Hooks.uninstall()
+		end
 		if CFG.noRecoil and not recoilModule then installRecoilHook() end
-		if not (CFG.silentAim or CFG.rageEnabled or CFG.triggerbot or CFG.autoFire) and aimTool then uninstallAimHook() end
+		Util.hardenTabScrolling()
+		Util.updateRageStatus()
 	end
 end
 
