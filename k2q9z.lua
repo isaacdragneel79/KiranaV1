@@ -22,7 +22,7 @@ local Workspace    = workspace
 local Camera       = Workspace.CurrentCamera
 
 local SCRIPT_NAME   = "Nova"
-local SCRIPT_VERSION = "1.0.0"
+local SCRIPT_VERSION = "1.1.0"
 
 --//============================================================
 --// Owner lock
@@ -1442,7 +1442,6 @@ toggleOf(rageGroup, "RageWallCheck", "Wall check", CFG.rageWallCheck, function(s
 --// Weapon abuse
 toggleOf(ammoGroup, "InfiniteAmmo", "Infinite ammo (client)", CFG.infiniteAmmo, function(state)
 	CFG.infiniteAmmo = state
-	if not state then applyAmmo(nil) end
 end)
 toggleOf(ammoGroup, "FastFire", "Fast fire (client)", CFG.fastFire, function(state) CFG.fastFire = state end)
 sliderOf(ammoGroup, "FireDelay", "Fire delay (s)", 0.01, 0.5, CFG.fireDelay, 0.01, function(value) CFG.fireDelay = value end)
@@ -1879,7 +1878,7 @@ end
 local function cameraAimStep(dt)
 	local cam = Workspace.CurrentCamera
 	if not cam then return end
-	if CFG.rageEnabled and CFG.rageMode == "Camera" and rageActive() then
+	if CFG.rageEnabled and CFG.rageMode == "Camera" and rageActive() and not menuIsOpen() and not typing() then
 		local _, _, point = pickRageTarget(cam.CFrame.Position, CFG.rageRange, CFG.ragePart)
 		if point then
 			if CFG.rageSmooth <= 0.01 then
@@ -2819,6 +2818,9 @@ local function renderStep(dt)
 	if unloaded then return end
 	frames = frames + 1
 	targetStep(dt)
+	if CFG.triggerbot or CFG.autoFire or CFG.rageEnabled or CFG.fastFire then
+		pcall(operate, os.clock())
+	end
 	updateFovCircle()
 	cameraAimStep(dt)
 	updateESP()
